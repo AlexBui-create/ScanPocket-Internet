@@ -1,0 +1,115 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d', {willReadFrequently:true});
+const reader = new ZXing.MultiFormatReader();
+const hints = new Map([[ZXing.DecodeHintType.TRY_HARDER, true]]);
+reader.setHints(hints);
+let stream = null, timer = 0, active = false, facing = 'environment', generation = 0, torchOn = false, installPrompt = null;
+const storageKey = 'scanpocket.history.v1';
+let entries = [];
+try { const data = JSON.parse(localStorage.getItem(storageKey) || '[]'); if(Array.isArray(data)) entries = data.filter(x => x && typeof x.value === 'string' && typeof x.format === 'string' && typeof x.time === 'number').slice(0,50); } catch {}
+const visible = (id, show) => $(id).classList.toggle('hidden', !show);
+const status = message => { $('status').textContent = message; };
+function persist(){ try { localStorage.setItem(storageKey, JSON.stringify(entries)); } catch { status('Không thể lưu lịch sử trên thiết bị này.'); } }
+function renderHistory(){
+  const list = $('history'); list.replaceChildren();
+  $('clear').disabled = !entries.length;
+  if(!entries.length){ const p = document.createElement('div'); p.className='empty'; p.textContent='Chưa có mã nào được quét.'; list.append(p); return; }
+  entries.forEach(entry => {
+    const row=document.createElement('div'); row.className='entry';
+    const button=document.createElement('button'), value=document.createElement('b'), meta=document.createElement('small');
+    value.textContent=entry.value; meta.textContent=entry.format+' · '+new Date(entry.time).toLocaleString('vi-VN');
+    button.append(value,meta); button.onclick=()=>{stopCamera(); showResult(entry); $('result').scrollIntoView({behavior:'smooth',block:'nearest'});};
+    row.append(button); list.append(row);
+  });
+}
+function decode(source, width, height){
+  canvas.width=width; canvas.height=height;
+  ctx.drawImage(source,0,0,width,height);
+  const bitmap = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(canvas)));
+  try { return reader.decodeWithState(bitmap); } finally { reader.reset(); }
+}
+function showResult(entry){
+  $('format').textContent=entry.format; $('value').textContent=entry.value;
+  let safe = false;
+  try { const url = new URL(entry.value); if(url.protocol==='https:' || url.protocol==='http:'){ $('open').href=url.href; safe=true; } } catch {}
+  if(!safe) $('open').removeAttribute('href');
+  visible('open',safe); visible('result',true);
+}
+function accept(result){
+  const entry={value:result.getText(), format:ZXing.BarcodeFormat[result.getBarcodeFormat()] || 'Barcode', time:Date.now()};
+  stopCamera(); showResult(entry);
+  entries=[entry,...entries.filter(x=>x.value!==entry.value || x.format!==entry.format)].slice(0,50);
+  persist(); renderHistory(); status('Đã đọc mã thành công.');
+  if(window.scanPocketSend) window.scanPocketSend(entry);
+  $('result').scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+function stopCamera(){
+  generation++; active=false; clearTimeout(timer);
+  if(stream) stream.getTracks().forEach(t=>t.stop());
+  stream=null; video.srcObject=null; video.style.display='none';
+  $('placeholder').style.display='flex'; visible('guide',false); visible('switch',false); visible('torch',false);
+  $('start').textContent='Bật camera'; torchOn=false; $('torch').textContent='Đèn';
+}
+async function startCamera(){
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){status('Camera cần HTTPS hoặc localhost và trình duyệt hỗ trợ. Bạn vẫn có thể chọn ảnh.'); return;}
+  stopCamera(); const ticket=generation; visible('result',false); status('Đang xin quyền camera…');
+  try{
+    const next = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing}},audio:false});
+    if(ticket!==generation){next.getTracks().forEach(t=>t.stop());return;}
+    stream=next; video.srcObject=stream; video.style.display='block'; $('placeholder').style.display='none';
+    await video.play();
+    if(ticket!==generation) return;
+    active=true; visible('guide',true); visible('switch',true);
+    const track=stream.getVideoTracks()[0];
+    if(track.getCapabilities && track.getCapabilities().torch) visible('torch',true);
+    $('start').textContent='Tắt camera'; status('Giữ mã trong khung và giữ điện thoại ổn định.');
+    function scan(){
+      if(!active || ticket!==generation) return;
+      if(video.readyState>=2 && video.videoWidth){
+        const scale=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
+        try { const result=decode(video,Math.max(1,Math.round(video.videoWidth*scale)),Math.max(1,Math.round(video.videoHeight*scale))); accept(result); return; } catch {}
+      }
+      timer=setTimeout(scan,220);
+    }
+    scan();
+  } catch(err){
+    if(ticket!==generation) return;
+    stopCamera();
+    status(err.name==='NotAllowedError' ? 'Quyền camera bị từ chối. Hãy kiểm tra quyền của trang web.' : 'Không mở được camera. Hãy kiểm tra thiết bị hoặc chọn ảnh.');
+  }
+}
+$('start').onclick=()=>{ if(active) {stopCamera();status('Camera đã tắt.');} else startCamera(); };
+$('switch').onclick=()=>{facing=facing==='environment'?'user':'environment'; startCamera();};
+$('torch').onclick=async()=>{
+  const track=stream && stream.getVideoTracks()[0]; if(!track) return;
+  try { await track.applyConstraints({advanced:[{torch:!torchOn}]}); torchOn=!torchOn; $('torch').textContent=torchOn?'Tắt đèn':'Bật đèn'; } catch {status('Không thể bật đèn trên camera này.');}
+};
+$('file').onchange=async e=>{
+  const file=e.target.files[0]; e.target.value=''; if(!file) return;
+  stopCamera(); visible('result',false); status('Đang đọc ảnh…');
+  const url=URL.createObjectURL(file);
+  try{
+    const img=new Image(); img.src=url; await img.decode();
+    const scale=Math.min(1,2400/Math.max(img.naturalWidth,img.naturalHeight));
+    const result=decode(img,Math.max(1,Math.round(img.naturalWidth*scale)),Math.max(1,Math.round(img.naturalHeight*scale)));
+    accept(result);
+  } catch {status('Không tìm thấy mã trong ảnh. Hãy thử ảnh rõ hơn.');}
+  finally {URL.revokeObjectURL(url);}
+};
+$('copy').onclick=async()=>{
+  const value=$('value').textContent;
+  try {await navigator.clipboard.writeText(value); status('Đã sao chép.');}
+  catch {const range=document.createRange();range.selectNodeContents($('value'));const sel=window.getSelection();sel.removeAllRanges();sel.addRange(range);status('Đã chọn văn bản. Hãy sao chép bằng trình duyệt.');}
+};
+$('again').onclick=()=>{visible('result',false);startCamera();};
+$('clear').onclick=()=>{if(entries.length && confirm('Xóa toàn bộ lịch sử quét trên thiết bị?')){entries=[];persist();renderHistory();}};
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;});
+$('install').onclick=async()=>{
+  if(installPrompt){await installPrompt.prompt();installPrompt=null;}
+  else {status('Để cài đặt, mở menu trình duyệt và chọn Cài ứng dụng hoặc Thêm vào màn hình chính nếu có. Trên iPhone, dùng Chia sẻ → Thêm vào Màn hình chính.');}
+};
+window.addEventListener('appinstalled',()=>status('Đã cài ứng dụng.'));
+document.addEventListener('visibilitychange',()=>{if(document.hidden && (active || stream)){stopCamera();status('Camera đã tắt khi chuyển ứng dụng.');}});
+if('serviceWorker' in navigator && (location.protocol==='https:' || location.hostname==='localhost' || location.hostname==='127.0.0.1')) navigator.serviceWorker.register('./sw.js').catch(()=>{});
+renderHistory();

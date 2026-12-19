@@ -22,9 +22,16 @@ http.createServer(async(req,res)=>{
         rooms.set(token,{queue:[],seen:new Set(),waiters:new Set(),touched:Date.now()});
         return json(res,200,{token});
       }
-      const room=typeof data.token==='string' && rooms.get(data.token);
+      let room=typeof data.token==='string' && rooms.get(data.token);
+      if(!room && ['/api/resume','/api/send','/api/poll'].includes(route)
+          && typeof data.token==='string' && /^[a-f0-9]{64}$/.test(data.token)){
+        if(rooms.size>=1000)return json(res,503,{error:'capacity'});
+        room={queue:[],seen:new Set(),waiters:new Set(),touched:Date.now()};
+        rooms.set(data.token,room);
+      }
       if(!room || Date.now()-room.touched>lifetime)return json(res,404,{error:'pairing_expired'});
       room.touched=Date.now();
+      if(route==='/api/resume')return json(res,200,{ok:true});
       if(route==='/api/send'){
         if(typeof data.id!=='string'||data.id.length>100||typeof data.value!=='string'||!data.value.length||data.value.length>8000||typeof data.format!=='string'||data.format.length>80)return json(res,400,{error:'invalid'});
         if(room.seen.has(data.id))return json(res,200,{ok:true});

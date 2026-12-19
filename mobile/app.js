@@ -24,6 +24,12 @@ document.querySelectorAll('input[name="mode"]').forEach(input=>input.onchange=()
   $('mode-tip').textContent=scanMode==='serial'?'Canh riêng barcode S/N vào dải ngang. Giữ cả hai đầu mã trong khung.':scanMode==='serial-qr'?'Canh toàn bộ QR vào khung vuông, giữ cả viền quanh mã.':'Quét QR và barcode thông thường.';
 });
 let stream = null, timer = 0, active = false, facing = 'environment', generation = 0, torchOn = false, installPrompt = null;
+let zoom=1, focusTimer=0;
+function setZoom(value){
+  zoom=value;
+  video.style.transform='scale('+zoom+')';
+  $('zoom').textContent=zoom+'×';
+}
 const storageKey = 'scanpocket.history.v1';
 let entries = [];
 try { const data = JSON.parse(localStorage.getItem(storageKey) || '[]'); if(Array.isArray(data)) entries = data.filter(x => x && typeof x.value === 'string' && typeof x.format === 'string' && typeof x.time === 'number').slice(0,50); } catch {}
@@ -78,8 +84,8 @@ function decode(source, width, height){
     throw error;
   }
 }
-function decodeSerialVideo(){
-  const frame=video.getBoundingClientRect(), guide=$('guide').getBoundingClientRect();
+function decodeViewportVideo(){
+  const frame=video.getBoundingClientRect(), guide=(scanMode==='general'?document.querySelector('.scanner'):$('guide')).getBoundingClientRect();
   const scale=Math.max(frame.width/video.videoWidth,frame.height/video.videoHeight);
   if(!Number.isFinite(scale)||scale<=0)throw Error('frame');
   const offsetX=(video.videoWidth*scale-frame.width)/2;
@@ -92,7 +98,7 @@ function decodeSerialVideo(){
   const ratio=Math.min(1,2200/w);
   canvas.width=Math.max(1,Math.round(w*ratio));canvas.height=Math.max(1,Math.round(h*ratio));
   ctx.drawImage(video,x,y,w,h,0,0,canvas.width,canvas.height);
-  const selected=scanMode==='serial-qr'?qrReader:serialReader;
+  const selected=scanMode==='serial-qr'?qrReader:scanMode==='serial'?serialReader:reader;
   try{return readCanvas(selected);}catch(error){
     if(scanMode!=='general'){enhanceBarcode();return readCanvas(selected);}
     throw error;
@@ -117,6 +123,7 @@ function stopCamera(){
   generation++; active=false; clearTimeout(timer);
   if(stream) stream.getTracks().forEach(t=>t.stop());
   stream=null; video.srcObject=null; video.style.display='none';
+  setZoom(1); visible('zoom',false); visible('focus-mark',false); clearTimeout(focusTimer);
   $('placeholder').style.display='flex'; visible('guide',false); visible('switch',false); visible('torch',false);
   $('start').textContent='Bật camera'; torchOn=false; $('torch').textContent='Đèn';
 }
@@ -129,7 +136,7 @@ async function startCamera(){
     stream=next; video.srcObject=stream; video.style.display='block'; $('placeholder').style.display='none';
     await video.play();
     if(ticket!==generation) return;
-    active=true; visible('guide',true); visible('switch',true);
+    active=true; visible('guide',true); visible('switch',true); visible('zoom',true);
     const track=stream.getVideoTracks()[0];
     try{
       const modes=track.getCapabilities?.().focusMode;
@@ -141,8 +148,7 @@ async function startCamera(){
     function scan(){
       if(!active || ticket!==generation) return;
       if(video.readyState>=2 && video.videoWidth){
-        const scale=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
-        try { const result=scanMode!=='general'?decodeSerialVideo():decode(video,Math.max(1,Math.round(video.videoWidth*scale)),Math.max(1,Math.round(video.videoHeight*scale))); accept(result); return; } catch {}
+        try { const result=decodeViewportVideo(); accept(result); return; } catch {}
       }
       timer=setTimeout(scan,scanMode==='general'?220:400);
     }
@@ -155,6 +161,27 @@ async function startCamera(){
 }
 $('start').onclick=()=>{ if(active) {stopCamera();status('Camera đã tắt.');} else startCamera(); };
 $('switch').onclick=()=>{facing=facing==='environment'?'user':'environment'; startCamera();};
+$('zoom').onclick=()=>setZoom(zoom===1?1.5:zoom===1.5?2:1);
+document.querySelector('.scanner').addEventListener('click',async event=>{
+  if(!active || event.target.closest('button'))return;
+  const scanner=document.querySelector('.scanner'), rect=scanner.getBoundingClientRect();
+  const mark=$('focus-mark');
+  mark.style.left=(event.clientX-rect.left)+'px';mark.style.top=(event.clientY-rect.top)+'px';
+  visible('focus-mark',true);clearTimeout(focusTimer);
+  focusTimer=setTimeout(()=>visible('focus-mark',false),1200);
+  const track=stream?.getVideoTracks()[0], bounds=video.getBoundingClientRect();
+  const supported=navigator.mediaDevices?.getSupportedConstraints?.();
+  if(track && supported?.pointsOfInterest){
+    try{
+      const x=Math.max(0,Math.min(1,(event.clientX-bounds.left)/bounds.width));
+      const y=Math.max(0,Math.min(1,(event.clientY-bounds.top)/bounds.height));
+      await track.applyConstraints({advanced:[{pointsOfInterest:[{x,y}]}]});
+      status('Đã yêu cầu lấy nét tại vị trí chạm.');
+      return;
+    }catch{}
+  }
+  status('Camera tự lấy nét trên thiết bị này. Di chuyển máy chậm để mã rõ hơn.');
+});
 $('torch').onclick=async()=>{
   const track=stream && stream.getVideoTracks()[0]; if(!track) return;
   try { await track.applyConstraints({advanced:[{torch:!torchOn}]}); torchOn=!torchOn; $('torch').textContent=torchOn?'Tắt đèn':'Bật đèn'; } catch {status('Không thể bật đèn trên camera này.');}

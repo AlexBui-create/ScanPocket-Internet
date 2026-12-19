@@ -11,7 +11,7 @@
   const show=(id,on)=>el(id).classList.toggle('hidden',!on);
   function render(){
     el('pair-badge').textContent=token?'Đã ghép':'Chưa kết nối';
-    el('pair-status').textContent=token?'Đã ghép với máy tính. Quét mã sản phẩm để gửi.':'Mở Camera iPhone và quét QR trên tiện ích ScanPocket của máy tính.';
+    el('pair-status').textContent=token?'Đã ghép với máy tính. Quét mã sản phẩm để gửi.':'Mở Camera iPhone hoặc trình quét QR trên Android và quét QR trên tiện ích ScanPocket của máy tính.';
     show('auto-label',!!token);show('unpair',!!token);show('retry-send',false);
   }
   async function send(){
@@ -39,3 +39,4 @@
   el('unpair').onclick=()=>{token=null;pending=[];try{localStorage.removeItem(key);}catch{}render();};
   render();
 })();
+

@@ -1,0 +1,11 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="ui.css"><body><main>
+<h1>ScanPocket Receiver</h1><p>Ghép iPhone với Chrome qua Internet.</p>
+<section><h2>1. Kết nối máy chủ</h2><label for="origin">Địa chỉ HTTPS của máy chủ ScanPocket</label>
+<input id="origin" type="url" placeholder="https://scanpocket.onrender.com"><button id="connect">Tạo mã QR ghép nối</button>
+<p id="state" role="status">Chưa kết nối.</p><canvas id="qr" hidden></canvas><p id="pair-help" hidden>Dùng Camera iPhone quét QR và mở liên kết.</p>
+<button id="disconnect" hidden>Ngắt kết nối</button></section>
+<section><h2>2. Chọn ô nhận</h2><p>Mở trang web đích, bấm vào ô nhập, sau đó bấm biểu tượng ScanPocket → Chọn ô đang nhập làm ô nhận. Giữ tab này mở.</p>
+<p id="target-state" role="status">Chưa chọn ô nhận.</p></section>
+<section><h2>3. Mã nhận gần nhất</h2><pre id="last">Chưa có mã.</pre></section>
+</main><script src="zxing.min.js"></script><script src="receiver.js"></script></body></html>

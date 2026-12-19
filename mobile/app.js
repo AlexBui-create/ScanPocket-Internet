@@ -4,6 +4,20 @@ const video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d', {w
 const reader = new ZXing.MultiFormatReader();
 const hints = new Map([[ZXing.DecodeHintType.TRY_HARDER, true]]);
 reader.setHints(hints);
+const serialReader = new ZXing.MultiFormatReader();
+serialReader.setHints(new Map([
+  [ZXing.DecodeHintType.TRY_HARDER,true],
+  [ZXing.DecodeHintType.POSSIBLE_FORMATS,[
+    ZXing.BarcodeFormat.CODE_128,ZXing.BarcodeFormat.CODE_39,ZXing.BarcodeFormat.CODE_93,
+    ZXing.BarcodeFormat.ITF,ZXing.BarcodeFormat.CODABAR
+  ]]
+]));
+let serialMode=false;
+document.querySelectorAll('input[name="mode"]').forEach(input=>input.onchange=()=>{
+  serialMode=input.value==='serial';
+  document.querySelector('.scanner').classList.toggle('serial',serialMode);
+  $('mode-tip').textContent=serialMode?'Canh riêng barcode S/N vào dải ngang. Giữ cả hai đầu mã trong khung.':'Quét QR và barcode thông thường.';
+});
 let stream = null, timer = 0, active = false, facing = 'environment', generation = 0, torchOn = false, installPrompt = null;
 const storageKey = 'scanpocket.history.v1';
 let entries = [];
@@ -23,11 +37,30 @@ function renderHistory(){
     row.append(button); list.append(row);
   });
 }
+function readCanvas(selectedReader){
+  const bitmap = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(canvas)));
+  try { return selectedReader.decodeWithState(bitmap); } finally { selectedReader.reset(); }
+}
 function decode(source, width, height){
   canvas.width=width; canvas.height=height;
   ctx.drawImage(source,0,0,width,height);
-  const bitmap = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(canvas)));
-  try { return reader.decodeWithState(bitmap); } finally { reader.reset(); }
+  return readCanvas(serialMode?serialReader:reader);
+}
+function decodeSerialVideo(){
+  const frame=video.getBoundingClientRect(), guide=$('guide').getBoundingClientRect();
+  const scale=Math.max(frame.width/video.videoWidth,frame.height/video.videoHeight);
+  if(!Number.isFinite(scale)||scale<=0)throw Error('frame');
+  const offsetX=(video.videoWidth*scale-frame.width)/2;
+  const offsetY=(video.videoHeight*scale-frame.height)/2;
+  const x=Math.max(0,(guide.left-frame.left+offsetX)/scale);
+  const y=Math.max(0,(guide.top-frame.top+offsetY)/scale);
+  const w=Math.min(video.videoWidth-x,guide.width/scale);
+  const h=Math.min(video.videoHeight-y,guide.height/scale);
+  if(w<=0||h<=0)throw Error('crop');
+  const ratio=Math.min(1,1800/w);
+  canvas.width=Math.max(1,Math.round(w*ratio));canvas.height=Math.max(1,Math.round(h*ratio));
+  ctx.drawImage(video,x,y,w,h,0,0,canvas.width,canvas.height);
+  return readCanvas(serialReader);
 }
 function showResult(entry){
   $('format').textContent=entry.format; $('value').textContent=entry.value;
@@ -55,20 +88,25 @@ async function startCamera(){
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){status('Camera cần HTTPS hoặc localhost và trình duyệt hỗ trợ. Bạn vẫn có thể chọn ảnh.'); return;}
   stopCamera(); const ticket=generation; visible('result',false); status('Đang xin quyền camera…');
   try{
-    const next = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing}},audio:false});
+    const next = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1920},height:{ideal:1080}},audio:false});
     if(ticket!==generation){next.getTracks().forEach(t=>t.stop());return;}
     stream=next; video.srcObject=stream; video.style.display='block'; $('placeholder').style.display='none';
     await video.play();
     if(ticket!==generation) return;
     active=true; visible('guide',true); visible('switch',true);
     const track=stream.getVideoTracks()[0];
+    try{
+      const modes=track.getCapabilities?.().focusMode;
+      if(Array.isArray(modes) && modes.includes('continuous')) await track.applyConstraints({advanced:[{focusMode:'continuous'}]});
+    }catch{}
+    if(ticket!==generation)return;
     if(track.getCapabilities && track.getCapabilities().torch) visible('torch',true);
     $('start').textContent='Tắt camera'; status('Giữ mã trong khung và giữ điện thoại ổn định.');
     function scan(){
       if(!active || ticket!==generation) return;
       if(video.readyState>=2 && video.videoWidth){
         const scale=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
-        try { const result=decode(video,Math.max(1,Math.round(video.videoWidth*scale)),Math.max(1,Math.round(video.videoHeight*scale))); accept(result); return; } catch {}
+        try { const result=serialMode?decodeSerialVideo():decode(video,Math.max(1,Math.round(video.videoWidth*scale)),Math.max(1,Math.round(video.videoHeight*scale))); accept(result); return; } catch {}
       }
       timer=setTimeout(scan,220);
     }

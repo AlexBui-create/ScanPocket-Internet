@@ -12,11 +12,16 @@ serialReader.setHints(new Map([
     ZXing.BarcodeFormat.ITF,ZXing.BarcodeFormat.CODABAR
   ]]
 ]));
-let serialMode=false;
+const qrReader=new ZXing.MultiFormatReader();
+qrReader.setHints(new Map([[ZXing.DecodeHintType.TRY_HARDER,true],
+  [ZXing.DecodeHintType.POSSIBLE_FORMATS,[ZXing.BarcodeFormat.QR_CODE]]]));
+let scanMode='general';
 document.querySelectorAll('input[name="mode"]').forEach(input=>input.onchange=()=>{
-  serialMode=input.value==='serial';
-  document.querySelector('.scanner').classList.toggle('serial',serialMode);
-  $('mode-tip').textContent=serialMode?'Canh riêng barcode S/N vào dải ngang. Giữ cả hai đầu mã trong khung.':'Quét QR và barcode thông thường.';
+  scanMode=input.value;
+  const scanner=document.querySelector('.scanner');
+  scanner.classList.toggle('serial',scanMode==='serial');
+  scanner.classList.toggle('serial-qr',scanMode==='serial-qr');
+  $('mode-tip').textContent=scanMode==='serial'?'Canh riêng barcode S/N vào dải ngang. Giữ cả hai đầu mã trong khung.':scanMode==='serial-qr'?'Canh toàn bộ QR vào khung vuông, giữ cả viền quanh mã.':'Quét QR và barcode thông thường.';
 });
 let stream = null, timer = 0, active = false, facing = 'environment', generation = 0, torchOn = false, installPrompt = null;
 const storageKey = 'scanpocket.history.v1';
@@ -38,13 +43,40 @@ function renderHistory(){
   });
 }
 function readCanvas(selectedReader){
-  const bitmap = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(canvas)));
-  try { return selectedReader.decodeWithState(bitmap); } finally { selectedReader.reset(); }
+  const source=new ZXing.HTMLCanvasElementLuminanceSource(canvas);
+  function attempt(luminance){
+    const bitmap=new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(luminance));
+    try{return selectedReader.decodeWithState(bitmap);}finally{selectedReader.reset();}
+  }
+  try{return attempt(source);}catch(error){
+    if(scanMode==='serial-qr')return attempt(new ZXing.InvertedLuminanceSource(source));
+    throw error;
+  }
+}
+function enhanceBarcode(){
+  const w=canvas.width,h=canvas.height;
+  if(w<40||h<20||w*h>2400000)return;
+  const image=ctx.getImageData(0,0,w,h),p=image.data;
+  const gray=new Uint8ClampedArray(w*h);
+  for(let i=0;i<gray.length;i++){const j=i*4;gray[i]=Math.round(.299*p[j]+.587*p[j+1]+.114*p[j+2]);}
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
+    const i=y*w+x, j=i*4;
+    const sharpen=scanMode==='serial-qr'
+      ?gray[i]*2-(gray[i-1]+gray[i+1]+gray[i-w]+gray[i+w])*.25
+      :gray[i]*2-(gray[i-1]+gray[i+1])*.5;
+    const value=Math.max(0,Math.min(255,(sharpen-128)*1.2+128));
+    p[j]=p[j+1]=p[j+2]=value;
+  }
+  ctx.putImageData(image,0,0);
 }
 function decode(source, width, height){
   canvas.width=width; canvas.height=height;
   ctx.drawImage(source,0,0,width,height);
-  return readCanvas(serialMode?serialReader:reader);
+  const selected=scanMode==='serial'?serialReader:scanMode==='serial-qr'?qrReader:reader;
+  try{return readCanvas(selected);}catch(error){
+    if(scanMode!=='general'){enhanceBarcode();return readCanvas(selected);}
+    throw error;
+  }
 }
 function decodeSerialVideo(){
   const frame=video.getBoundingClientRect(), guide=$('guide').getBoundingClientRect();
@@ -57,10 +89,14 @@ function decodeSerialVideo(){
   const w=Math.min(video.videoWidth-x,guide.width/scale);
   const h=Math.min(video.videoHeight-y,guide.height/scale);
   if(w<=0||h<=0)throw Error('crop');
-  const ratio=Math.min(1,1800/w);
+  const ratio=Math.min(1,2200/w);
   canvas.width=Math.max(1,Math.round(w*ratio));canvas.height=Math.max(1,Math.round(h*ratio));
   ctx.drawImage(video,x,y,w,h,0,0,canvas.width,canvas.height);
-  return readCanvas(serialReader);
+  const selected=scanMode==='serial-qr'?qrReader:serialReader;
+  try{return readCanvas(selected);}catch(error){
+    if(scanMode!=='general'){enhanceBarcode();return readCanvas(selected);}
+    throw error;
+  }
 }
 function showResult(entry){
   $('format').textContent=entry.format; $('value').textContent=entry.value;
@@ -106,9 +142,9 @@ async function startCamera(){
       if(!active || ticket!==generation) return;
       if(video.readyState>=2 && video.videoWidth){
         const scale=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
-        try { const result=serialMode?decodeSerialVideo():decode(video,Math.max(1,Math.round(video.videoWidth*scale)),Math.max(1,Math.round(video.videoHeight*scale))); accept(result); return; } catch {}
+        try { const result=scanMode!=='general'?decodeSerialVideo():decode(video,Math.max(1,Math.round(video.videoWidth*scale)),Math.max(1,Math.round(video.videoHeight*scale))); accept(result); return; } catch {}
       }
-      timer=setTimeout(scan,220);
+      timer=setTimeout(scan,scanMode==='general'?220:400);
     }
     scan();
   } catch(err){
@@ -123,6 +159,21 @@ $('torch').onclick=async()=>{
   const track=stream && stream.getVideoTracks()[0]; if(!track) return;
   try { await track.applyConstraints({advanced:[{torch:!torchOn}]}); torchOn=!torchOn; $('torch').textContent=torchOn?'Tắt đèn':'Bật đèn'; } catch {status('Không thể bật đèn trên camera này.');}
 };
+function decodeQrPhoto(img){
+  const w=img.naturalWidth,h=img.naturalHeight;
+  const regions=[[0,0,w,h],[w*.15,h*.15,w*.7,h*.7],
+    [0,0,w*.6,h*.6],[w*.4,0,w*.6,h*.6],
+    [0,h*.4,w*.6,h*.6],[w*.4,h*.4,w*.6,h*.6]];
+  for(const [x,y,rw,rh] of regions){
+    const scale=Math.min(1,1600/Math.max(rw,rh));
+    canvas.width=Math.max(1,Math.round(rw*scale));canvas.height=Math.max(1,Math.round(rh*scale));
+    ctx.drawImage(img,x,y,rw,rh,0,0,canvas.width,canvas.height);
+    try{return readCanvas(qrReader);}catch{}
+    enhanceBarcode();
+    try{return readCanvas(qrReader);}catch{}
+  }
+  throw Error('Không tìm thấy QR');
+}
 $('file').onchange=async e=>{
   const file=e.target.files[0]; e.target.value=''; if(!file) return;
   stopCamera(); visible('result',false); status('Đang đọc ảnh…');
@@ -130,7 +181,7 @@ $('file').onchange=async e=>{
   try{
     const img=new Image(); img.src=url; await img.decode();
     const scale=Math.min(1,2400/Math.max(img.naturalWidth,img.naturalHeight));
-    const result=decode(img,Math.max(1,Math.round(img.naturalWidth*scale)),Math.max(1,Math.round(img.naturalHeight*scale)));
+    const result=scanMode==='serial-qr'?decodeQrPhoto(img):decode(img,Math.max(1,Math.round(img.naturalWidth*scale)),Math.max(1,Math.round(img.naturalHeight*scale)));
     accept(result);
   } catch {status('Không tìm thấy mã trong ảnh. Hãy thử ảnh rõ hơn.');}
   finally {URL.revokeObjectURL(url);}
